@@ -14,10 +14,6 @@ app.use(express.json());
 const playerSettings = new Map();
 const connectedClients = new Map();
 
-// Rate limiting to prevent flooding
-const messageTimestamps = new Map();
-const RATE_LIMIT_MS = 100; // Max 1 message per 100ms per client
-
 // HTTP GET endpoint for settings polling
 app.get('/settings', (req, res) => {
   const { key } = req.query;
@@ -63,9 +59,6 @@ wss.on('connection', (ws, req) => {
   
   console.log(`WebSocket connected: ${key} (${clientType})`);
   
-  // Initialize rate limiting for this client
-  messageTimestamps.set(key, Date.now());
-  
   if (clientType === 'roblox') {
     connectedClients.set(key, ws);
     
@@ -77,33 +70,12 @@ wss.on('connection', (ws, req) => {
         data: settings
       }));
     }
-    
-    // Set up heartbeat interval for Roblox clients (every 30 seconds)
-    const heartbeatInterval = setInterval(() => {
-      if (ws.readyState === WebSocket.OPEN) {
-        ws.send(JSON.stringify({ type: 'PING' }));
-      } else {
-        clearInterval(heartbeatInterval);
-      }
-    }, 30000);
-    
-    ws.on('close', () => {
-      clearInterval(heartbeatInterval);
-    });
   }
   
   ws.on('message', (message) => {
     try {
       const data = JSON.parse(message);
       const key = url.searchParams.get('key');
-      const now = Date.now();
-      const lastMessage = messageTimestamps.get(key) || 0;
-      
-      // Rate limit check
-      if (now - lastMessage < RATE_LIMIT_MS) {
-        return; // Skip message if too frequent
-      }
-      messageTimestamps.set(key, now);
       
       if (data.type === 'PING') {
         ws.send(JSON.stringify({ type: 'PONG' }));
@@ -133,13 +105,11 @@ wss.on('connection', (ws, req) => {
   ws.on('close', () => {
     console.log(`WebSocket disconnected: ${key}`);
     connectedClients.delete(key);
-    messageTimestamps.delete(key);
   });
   
   ws.on('error', (error) => {
     console.error(`WebSocket error for ${key}:`, error);
     connectedClients.delete(key);
-    messageTimestamps.delete(key);
   });
 });
 
