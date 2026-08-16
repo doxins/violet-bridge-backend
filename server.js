@@ -5,7 +5,11 @@ const cors = require('cors');
 
 const app = express();
 const server = http.createServer(app);
-const wss = new WebSocket.Server({ server });
+const wss = new WebSocket.Server({ 
+  server,
+  perMessageDeflate: false, // Disable compression to reduce CPU load
+  clientTracking: true
+});
 
 app.use(cors());
 app.use(express.json());
@@ -13,6 +17,9 @@ app.use(express.json());
 // Store settings per player key
 const playerSettings = new Map();
 const connectedClients = new Map();
+
+// Connection monitoring
+const connectionStats = new Map();
 
 // HTTP GET endpoint for settings polling
 app.get('/settings', (req, res) => {
@@ -37,10 +44,14 @@ app.post('/settings', (req, res) => {
   // Broadcast to connected WebSocket client if exists
   const ws = connectedClients.get(key);
   if (ws && ws.readyState === WebSocket.OPEN) {
-    ws.send(JSON.stringify({
-      type: 'UPDATE_SETTINGS',
-      data: settings
-    }));
+    try {
+      ws.send(JSON.stringify({
+        type: 'UPDATE_SETTINGS',
+        data: settings
+      }));
+    } catch (err) {
+      console.error('Error sending to WebSocket:', err);
+    }
   }
   
   res.json({ success: true });
@@ -59,16 +70,33 @@ wss.on('connection', (ws, req) => {
   
   console.log(`WebSocket connected: ${key} (${clientType})`);
   
+  // Initialize connection stats
+  connectionStats.set(key, {
+    connectedAt: Date.now(),
+    messageCount: 0,
+    lastMessage: Date.now()
+  });
+  
+  // Set WebSocket options for stability
+  ws.isAlive = true;
+  ws.on('pong', () => {
+    ws.isAlive = true;
+  });
+  
   if (clientType === 'roblox') {
     connectedClients.set(key, ws);
     
     // Send initial settings if available
     const settings = playerSettings.get(key);
     if (settings) {
-      ws.send(JSON.stringify({
-        type: 'INITIAL_SYNC',
-        data: settings
-      }));
+      try {
+        ws.send(JSON.stringify({
+          type: 'INITIAL_SYNC',
+          data: settings
+        }));
+      } catch (err) {
+        console.error('Error sending initial sync:', err);
+      }
     }
   }
   
@@ -76,6 +104,13 @@ wss.on('connection', (ws, req) => {
     try {
       const data = JSON.parse(message);
       const key = url.searchParams.get('key');
+      
+      // Update connection stats
+      const stats = connectionStats.get(key);
+      if (stats) {
+        stats.messageCount++;
+        stats.lastMessage = Date.now();
+      }
       
       if (data.type === 'PING') {
         ws.send(JSON.stringify({ type: 'PONG' }));
@@ -89,10 +124,14 @@ wss.on('connection', (ws, req) => {
         // Broadcast to connected Roblox client if exists
         const robloxWs = connectedClients.get(key);
         if (robloxWs && robloxWs.readyState === WebSocket.OPEN && robloxWs !== ws) {
-          robloxWs.send(JSON.stringify({
-            type: 'UPDATE_SETTINGS',
-            data: data.data
-          }));
+          try {
+            robloxWs.send(JSON.stringify({
+              type: 'UPDATE_SETTINGS',
+              data: data.data
+            }));
+          } catch (err) {
+            console.error('Error broadcasting to Roblox client:', err);
+          }
         }
         
         console.log(`Settings updated for ${key} via WebSocket`);
@@ -105,12 +144,29 @@ wss.on('connection', (ws, req) => {
   ws.on('close', () => {
     console.log(`WebSocket disconnected: ${key}`);
     connectedClients.delete(key);
+    connectionStats.delete(key);
   });
   
   ws.on('error', (error) => {
     console.error(`WebSocket error for ${key}:`, error);
     connectedClients.delete(key);
+    connectionStats.delete(key);
   });
+});
+
+// Ping interval to detect dead connections
+const pingInterval = setInterval(() => {
+  wss.clients.forEach((ws) => {
+    if (ws.isAlive === false) {
+      return ws.terminate();
+    }
+    ws.isAlive = false;
+    ws.ping();
+  });
+}, 30000);
+
+wss.on('close', () => {
+  clearInterval(pingInterval);
 });
 
 const PORT = process.env.PORT || 3000;
