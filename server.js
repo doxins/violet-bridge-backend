@@ -13,11 +13,6 @@ app.use(express.json());
 const playerSettings = new Map();
 const connectedClients = new Map();
 
-// Keep-alive endpoint to prevent Replit from sleeping
-app.get('/keep-alive', (req, res) => {
-  res.json({ status: 'alive', timestamp: Date.now() });
-});
-
 app.get('/settings', (req, res) => {
   const { key } = req.query;
   if (!key) {
@@ -102,17 +97,8 @@ wss.on('connection', (ws, req) => {
   });
 });
 
-const PORT = process.env.PORT || 3000;
+const PORT = 3000;
 const HOST = '0.0.0.0';
 server.listen(PORT, HOST, () => {
   console.log(`Sync Bridge Server running on port ${PORT}`);
 });
-
-// Keep-alive ping to prevent Replit from sleeping
-setInterval(() => {
-  http.get(`http://localhost:${PORT}/keep-alive`, (res) => {
-    // Keep the server alive
-  }).on('error', (err) => {
-    console.error('Keep-alive error:', err);
-  });
-}, 60000); // Ping every minute
